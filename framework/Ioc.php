@@ -218,17 +218,15 @@ class Ioc
             if ($this->containsBean($bean)) {
                 $bean = $this->getBean($bean);
             } else {
-                $previousBeanName = $this->constructingBeanName;
-                $this->constructingBeanName = '';
-                try {
-                    $bean = $this->construct($bean);
-                } finally {
-                    $this->constructingBeanName = $previousBeanName;
-                }
+                $bean = (new ReflectionClass($bean))->newInstanceWithoutConstructor();
             }
         }
 
         foreach ($properties as $property => $value) {
+            if ($value === null) {
+                continue;
+            }
+
             $setter = 'set' . ucfirst($property);
             if (method_exists($bean, $setter)) {
                 $bean->{$setter}($value);
