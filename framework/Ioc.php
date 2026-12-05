@@ -22,6 +22,7 @@ class Ioc
     protected array $beanCache = [];
     protected array $resolutionCache = [];
     protected array $getBeanCache = [];
+    protected array $ambiguousBeanNames = [];
     protected string $constructingBeanName = '';
     protected array $listeners = [];
     protected array $transients = [];
@@ -470,8 +471,13 @@ class Ioc
                 continue;
             }
 
-            if (!isset($this->beanInfo[$beanName])) {
-                $this->beanInfo[$beanName] = $metadata;
+            if (!isset($this->ambiguousBeanNames[$beanName])) {
+                if (isset($this->beanInfo[$beanName])) {
+                    unset($this->beanInfo[$beanName]);
+                    $this->ambiguousBeanNames[$beanName] = true;
+                } else {
+                    $this->beanInfo[$beanName] = $metadata;
+                }
             }
 
             $alias = $beanName . ucfirst($singleDir);
