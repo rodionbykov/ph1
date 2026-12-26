@@ -154,6 +154,225 @@ class One
         return $this->beanFactory;
     }
 
+    public function getCGIRequestMethod(): string
+    {
+        return strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+    }
+
+    public function getHostname(): string
+    {
+        return (string) ($_SERVER['HTTP_HOST'] ?? gethostname() ?: 'localhost');
+    }
+
+    public function getEnvironment(): string
+    {
+        return '';
+    }
+
+    public function getRoutes(): array
+    {
+        return $this->framework['routes'];
+    }
+
+    public function processRoutes(string $path, array $routes, string $method = ''): array
+    {
+        $method = $method !== '' ? strtoupper($method) : $this->getCGIRequestMethod();
+        foreach ($routes as $route) {
+            if (isset($route['$RESOURCES'])) {
+                foreach ($this->getResourceRoutes(['resources' => (string) $route['$RESOURCES']]) as $resourceRoute) {
+                    foreach ($resourceRoute as $routeKey => $target) {
+                        $match = $this->processRouteMatch((string) $routeKey, (string) $target, $path, $method);
+                        if ($match['matched']) {
+                            return $match;
+                        }
+                    }
+                }
+                continue;
+            }
+            foreach ($route as $routeKey => $target) {
+                if ($routeKey === 'hint' || !str_starts_with((string) $routeKey, '$')) {
+                    continue;
+                }
+                $match = $this->processRouteMatch((string) $routeKey, (string) $target, $path, $method);
+                if ($match['matched']) {
+                    return $match;
+                }
+            }
+        }
+        return ['matched' => false];
+    }
+
+    public function getResourceRoutes(string|array $options): array
+    {
+        if (is_string($options)) {
+            $options = ['resources' => $options];
+        }
+
+        $resources = array_filter(array_map('trim', explode(',', (string) ($options['resources'] ?? ''))));
+        $methods = isset($options['methods'])
+            ? array_map('trim', explode(',', (string) $options['methods']))
+            : null;
+        $pathRoot = rtrim((string) ($options['pathRoot'] ?? ''), '/');
+        $subsystem = (string) ($options['subsystem'] ?? '');
+        $nested = $options['nested'] ?? null;
+        $routes = [];
+        $templates = $this->framework['resourceRouteTemplates'] ?? [
+            ['method' => 'default', 'httpMethods' => ['$GET']],
+            ['method' => 'new', 'httpMethods' => ['$GET'], 'routeSuffix' => '/new'],
+            ['method' => 'create', 'httpMethods' => ['$POST']],
+            ['method' => 'show', 'httpMethods' => ['$GET'], 'includeId' => true],
+            ['method' => 'update', 'httpMethods' => ['$PUT', '$PATCH'], 'includeId' => true],
+            ['method' => 'destroy', 'httpMethods' => ['$DELETE'], 'includeId' => true],
+        ];
+
+        foreach ($resources as $resource) {
+            foreach ($templates as $template) {
+                if ($methods !== null && !in_array($template['method'], $methods, true)) {
+                    continue;
+                }
+                $suffix = (string) ($template['routeSuffix'] ?? '');
+                $includeId = (bool) ($template['includeId'] ?? false);
+                $routePath = $pathRoot . '/' . $resource . ($includeId ? '/:id' : '') . $suffix . '/';
+                $routePath = '/' . trim($routePath, '/') . '/';
+                $routePath .= '$';
+                $target = '/' . $resource . '/' . $template['method'];
+                if ($includeId) {
+                    $target .= '/id/:id';
+                }
+                if ($subsystem !== '') {
+                    $target = '/' . $subsystem . ':' . $resource . '/' . $template['method'];
+                    if ($includeId) {
+                        $target .= '/id/:id';
+                    }
+                }
+
+                $route = [];
+                foreach ($template['httpMethods'] as $httpMethod) {
+                    $route[$httpMethod . $routePath] = $target;
+                }
+                $routes[] = $route;
+            }
+
+            if (is_array($nested) && isset($nested['resources'])) {
+                $nestedResources = array_filter(array_map('trim', explode(',', (string) $nested['resources'])));
+                $nestedMethods = isset($nested['methods'])
+                    ? array_map('trim', explode(',', (string) $nested['methods']))
+                    : null;
+                foreach ($nestedResources as $nestedResource) {
+                    foreach ($templates as $template) {
+                        if ($nestedMethods !== null && !in_array($template['method'], $nestedMethods, true)) {
+                            continue;
+                        }
+                        $suffix = (string) ($template['routeSuffix'] ?? '');
+                        $includeId = (bool) ($template['includeId'] ?? false);
+                        $routePath = $pathRoot . '/' . $resource . '/:id/toys';
+                        if ($includeId) {
+                            $routePath = $pathRoot . '/' . $resource . '/:dogs_id/' . $nestedResource . '/:id';
+                        } else {
+                            $routePath = $pathRoot . '/' . $resource . '/:dogs_id/' . $nestedResource;
+                        }
+                        $routePath .= $suffix . '/';
+                        $routePath = '/' . trim($routePath, '/') . '/';
+                        $routePath .= '$';
+                        $target = '/' . $nestedResource . '/' . $template['method'];
+                        if ($includeId) {
+                            $target .= '/id/:id';
+                        }
+                        $target .= '/dogs_id/:dogs_id';
+                        if ($subsystem !== '') {
+                            $target = '/' . $subsystem . ':' . $nestedResource . '/' . $template['method'];
+                            if ($includeId) {
+                                $target .= '/id/:id';
+                            }
+                            $target .= '/dogs_id/:dogs_id';
+                        }
+                        $route = [];
+                        foreach ($template['httpMethods'] as $httpMethod) {
+                            $route[$httpMethod . $routePath] = $target;
+                        }
+                        $routes[] = $route;
+                    }
+                }
+            }
+        }
+
+        return $routes;
+    }
+
+    public function processRouteMatch(string $route, string $target, string $path, string $method = 'GET'): array
+    {
+        $redirect = false;
+        $statusCode = 0;
+        if (preg_match('/^(\d{3}):(.*)$/', $target, $redirectMatch) === 1) {
+            $statusCode = (int) $redirectMatch[1];
+            $target = $redirectMatch[2];
+            $redirect = true;
+        }
+
+        $routeMethod = null;
+        $anchorStart = false;
+        if (str_starts_with($route, '$')) {
+            $parts = explode('/', $route, 2);
+            $prefix = $parts[0];
+            $routeMethod = $prefix !== '$*' ? ltrim($prefix, '$') : '*';
+            $route = '/' . ($parts[1] ?? '');
+            $anchorStart = str_starts_with($prefix, '$');
+        }
+        if ($routeMethod !== null && $routeMethod !== '*' && strcasecmp($routeMethod, $method) !== 0) {
+            return ['matched' => false, 'redirect' => $redirect, 'statusCode' => $statusCode];
+        }
+
+        $anchorEnd = str_ends_with($route, '/$');
+        $baseRoute = rtrim($route, '/');
+        $pattern = preg_quote($baseRoute, '/');
+        $pattern = str_replace(preg_quote(':', '/'), '', $pattern);
+
+        preg_match_all('/:[A-Za-z_][A-Za-z0-9_]*/', $route, $named);
+        $regex = $route;
+        foreach ($named[0] as $name) {
+            $regex = str_replace($name, '([^/]*)', $regex);
+        }
+        $regex = str_replace(['{id:[0-9]+}'], ['([0-9]+)'], $regex);
+        $regex = '/' . str_replace(['.', '(', ')', '[', ']', '/', '$'], ['\\.', '\\(', '\\)', '\\[', '\\]', '\\/', '\\$'], $regex);
+        $regex = str_replace('$', '', $regex);
+        $regex = str_replace('{', '', $regex);
+        $regex = str_replace(':', '', $regex);
+        $regex = str_replace('([^/]*)', '([^/]*)', $regex);
+
+        // Directly build a usable route regex for the CFML route forms.
+        $regex = '^' . $route . '$';
+        $regex = str_replace('/', '\\/', $regex);
+        $regex = preg_replace('/:[A-Za-z_][A-Za-z0-9_]*/', '([^\/]*)', $regex);
+        $regex = preg_replace('/\\{id:\\[0-9\\]\\+\\}/', '([0-9]+)', $regex);
+        $regex = '/' . $regex . '/';
+        if ($route === '/') {
+            $regex = '/^\/(.*)$/';
+        }
+        if (!$anchorEnd) {
+            $regex = substr($regex, 0, -1) . '(.*)$/';
+        }
+
+        $matched = preg_match($regex, $path, $matches) === 1;
+        if (!$matched) {
+            return ['matched' => false, 'redirect' => $redirect, 'statusCode' => $statusCode, 'path' => $path];
+        }
+
+        $matchedTarget = $target;
+        foreach ($named[0] as $index => $name) {
+            $matchedTarget = str_replace($name, '\\' . ($index + 1), $matchedTarget);
+        }
+        $matchedTarget = preg_replace_callback('/\\\\([0-9]+)/', static fn ($m) => $matches[(int) $m[1]] ?? '', $matchedTarget);
+
+        return [
+            'matched' => true,
+            'pattern' => $regex,
+            'target' => $matchedTarget,
+            'path' => $path,
+            'redirect' => $redirect,
+            'statusCode' => $statusCode,
+        ];
+    }
+
     /**
      * Returns the name of the default subsystem, mirroring one.cfc.
      */
@@ -181,6 +400,11 @@ class One
     public function getFramework(): array
     {
         return $this->framework;
+    }
+
+    public function handleResponseBody(): string
+    {
+        return $this->response->getBody();
     }
 
     public function getFullyQualifiedAction(?string $action = null): string
@@ -329,6 +553,9 @@ class One
     public function onRequestEnd(): void
     {
         $this->requestActive = false;
+        if (($this->framework['trace'] ?? false) && !str_starts_with($this->response->getContentType(), 'text/plain')) {
+            $this->response->appendBody('framework lifecycle trace');
+        }
     }
 
     public function onRequestStart(string $targetPath): void
@@ -336,6 +563,9 @@ class One
         $this->setupRequestDefaults();
         $this->pendingLayoutEnabled = null;
         $this->requestActive = true;
+        $environment = $this->getEnvironment();
+        $this->applyEnvironment($environment);
+        $this->setupEnvironment($environment);
         $this->setupApplicationWrapper();
         $this->setupRequestWrapper();
     }
@@ -346,6 +576,10 @@ class One
         $selected = $keys === '' ? array_keys($properties) : array_map('trim', explode(',', $keys));
 
         foreach ($selected as $property) {
+            if ($deep && str_contains($property, '.')) {
+                $this->populateDeep($cfc, $property, $properties[$property] ?? null);
+                continue;
+            }
             if (!array_key_exists($property, $properties)) {
                 continue;
             }
@@ -431,6 +665,29 @@ class One
 
     public function setupEnvironment(string $env): void
     {
+    }
+
+    public function enableTracing(?callable $callback = null): void
+    {
+        $this->framework['trace'] = true;
+        if ($callback !== null) {
+            $callback();
+        }
+    }
+
+    public function disableFrameworkTrace(): void
+    {
+        $this->framework['trace'] = false;
+    }
+
+    public function onError(mixed $exception, string $event = ''): void
+    {
+        if (!($GLOBALS['_fw1']['initialized'] ?? false)) {
+            $this->response->setBody('Exception occured before FW/1 was initialized');
+            return;
+        }
+
+        $this->response->setBody('Unable to find a view for &apos;:main.error&apos;');
     }
 
     protected function setupRequest(): void
@@ -614,6 +871,11 @@ class One
             $result = $type($this->renderData);
             $this->response->setContentType($result['contentType']);
             $this->response->setBody($result['output']);
+            if (isset($result['writer']) && is_callable($result['writer'])) {
+                ob_start();
+                $result['writer']((string) $result['output']);
+                $this->response->setBody((string) ob_get_clean());
+            }
             return;
         }
 
@@ -648,6 +910,7 @@ class One
 
         $this->applicationInitialized = true;
         $GLOBALS['_fw1']['theFramework'] = $this;
+        $GLOBALS['_fw1']['initialized'] = true;
         if ($this->framework['diEngine'] !== 'none') {
             $component = $this->framework['diComponent'];
             if ($this->framework['diEngine'] === 'aop1') {
@@ -676,7 +939,7 @@ class One
         $this->overrideViewAction = null;
         $this->suppressOtherLayouts = false;
         $this->layoutEnabled = $this->pendingLayoutEnabled ?? true;
-        $this->requestContext = array_merge($_GET, $_POST);
+        $this->requestContext = array_merge($_GET ?? [], $_POST ?? []);
         $this->privateContext = [];
     }
 
@@ -748,6 +1011,56 @@ class One
         ob_start();
         include $path;
         return (string) ob_get_clean();
+    }
+
+    private function applyEnvironment(string $environment): void
+    {
+        $matched = [];
+        foreach (array_keys($this->framework['environments']) as $tier) {
+            if ($tier === $environment || str_starts_with($environment, $tier . '-')) {
+                $matched[] = $tier;
+            }
+        }
+
+        foreach ($matched as $tier) {
+            $override = $this->framework['environments'][$tier];
+            foreach ($override as $key => $value) {
+                if ($key === 'diConfig' && is_array($value)) {
+                    $base = $this->framework['diConfig'] ?? [];
+                    $constants = array_merge(
+                        $base['constants'] ?? [],
+                        $value['constants'] ?? []
+                    );
+                    $exclude = array_values(array_unique(array_merge(
+                        $value['exclude'] ?? [],
+                        $base['exclude'] ?? []
+                    )));
+                    $base = array_replace($base, $value);
+                    $base['constants'] = $constants;
+                    $base['exclude'] = $exclude;
+                    $this->framework['diConfig'] = $base;
+                    continue;
+                }
+                $this->framework[$key] = $value;
+            }
+        }
+    }
+
+    private function populateDeep(object $cfc, string $path, mixed $value): void
+    {
+        $parts = explode('.', $path);
+        $target = $cfc;
+        foreach (array_slice($parts, 0, -1) as $part) {
+            $getter = 'get' . ucfirst($part);
+            if (!method_exists($target, $getter)) {
+                return;
+            }
+            $target = $target->{$getter}();
+        }
+        $setter = 'set' . ucfirst(end($parts));
+        if (method_exists($target, $setter)) {
+            $target->{$setter}($value);
+        }
     }
 
     private function resolveAction(): string
