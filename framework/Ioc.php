@@ -53,11 +53,12 @@ class Ioc
     public function addAlias(string $aliasName, string $beanName): static
     {
         $this->discoverBeans();
-        if (!isset($this->beanInfo[$beanName])) {
+        $resolvedBeanName = $this->resolveBeanName($beanName);
+        if ($resolvedBeanName === null) {
             throw new RuntimeException("bean not found: {$beanName}");
         }
 
-        $this->beanInfo[$aliasName] = $this->beanInfo[$beanName];
+        $this->beanInfo[$aliasName] = $this->beanInfo[$resolvedBeanName];
         return $this;
     }
 
@@ -75,7 +76,7 @@ class Ioc
     public function containsBean(string $beanName): bool
     {
         $this->discoverBeans();
-        return isset($this->beanInfo[$beanName])
+        return $this->resolveBeanName($beanName) !== null
             || ($this->hasParent() && $this->parent->containsBean($beanName));
     }
 
@@ -115,15 +116,17 @@ class Ioc
     public function getBean(string $beanName, array $constructorArgs = []): mixed
     {
         $this->discoverBeans();
+        $resolvedBeanName = $this->resolveBeanName($beanName);
+        $cacheName = $resolvedBeanName ?? $beanName;
 
-        if (array_key_exists($beanName, $this->getBeanCache) && $constructorArgs === []) {
-            return $this->getBeanCache[$beanName];
+        if (array_key_exists($cacheName, $this->getBeanCache) && $constructorArgs === []) {
+            return $this->getBeanCache[$cacheName];
         }
 
-        if (isset($this->beanInfo[$beanName])) {
-            $bean = $this->resolveBean($beanName, $constructorArgs);
-            if ($this->isSingleton($beanName) && $constructorArgs === []) {
-                $this->getBeanCache[$beanName] = $bean;
+        if ($resolvedBeanName !== null) {
+            $bean = $this->resolveBean($resolvedBeanName, $constructorArgs);
+            if ($this->isSingleton($resolvedBeanName) && $constructorArgs === []) {
+                $this->getBeanCache[$cacheName] = $bean;
             }
             return $bean;
         }
@@ -140,8 +143,9 @@ class Ioc
         $this->discoverBeans();
 
         if ($beanName !== '') {
-            if (isset($this->beanInfo[$beanName])) {
-                return $this->beanInfo[$beanName];
+            $resolvedBeanName = $this->resolveBeanName($beanName);
+            if ($resolvedBeanName !== null) {
+                return $this->beanInfo[$resolvedBeanName];
             }
             if ($this->hasParent()) {
                 return $this->parent->getBeanInfo($beanName);
@@ -182,11 +186,12 @@ class Ioc
 
     public function updateBeanDefinition(string $beanName, array $updates): void
     {
-        if (!isset($this->beanInfo[$beanName])) {
+        $resolvedBeanName = $this->resolveBeanName($beanName);
+        if ($resolvedBeanName === null) {
             throw new RuntimeException("bean not found: {$beanName}");
         }
 
-        $this->beanInfo[$beanName] = array_replace($this->beanInfo[$beanName], $updates);
+        $this->beanInfo[$resolvedBeanName] = array_replace($this->beanInfo[$resolvedBeanName], $updates);
     }
 
     public function hasParent(): bool
@@ -197,9 +202,10 @@ class Ioc
     public function isSingleton(string $beanName): bool
     {
         $this->discoverBeans();
+        $resolvedBeanName = $this->resolveBeanName($beanName);
 
-        if (isset($this->beanInfo[$beanName])) {
-            return $this->beanInfo[$beanName]['isSingleton'];
+        if ($resolvedBeanName !== null) {
+            return $this->beanInfo[$resolvedBeanName]['isSingleton'];
         }
 
         if ($this->hasParent()) {
@@ -395,6 +401,28 @@ class Ioc
         }
 
         return str_ends_with($plural, 's') ? substr($plural, 0, -1) : $plural;
+    }
+
+    private function resolveBeanName(string $beanName): ?string
+    {
+        if (array_key_exists($beanName, $this->beanInfo)) {
+            return $beanName;
+        }
+
+        $match = null;
+        foreach (array_keys($this->beanInfo) as $existingName) {
+            if (strcasecmp($beanName, (string) $existingName) !== 0) {
+                continue;
+            }
+            if ($match !== null) {
+                throw new RuntimeException(
+                    "ambiguous bean name: {$beanName}; matches {$match} and {$existingName}"
+                );
+            }
+            $match = (string) $existingName;
+        }
+
+        return $match;
     }
 
     private function discoverBeans(): void
