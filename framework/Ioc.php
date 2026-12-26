@@ -603,8 +603,14 @@ class Ioc
             if (isset($this->config['beanInitMethod']) && method_exists($target, $this->config['beanInitMethod'])) {
                 $this->invokeLifecycleMethod($bean, $target, $this->config['beanInitMethod']);
             }
-            $this->injectByProperties($beanName, $target, $info['metadata']['properties'], $info['overrides'] ?? []);
-            $this->injectBySetters($beanName, $bean, $target, $info['metadata']['setters'], $info['overrides'] ?? []);
+            $propertyOverrides = $info['overrides'] ?? [];
+            foreach ($constructorArgs as $property => $value) {
+                if ($this->containsBean((string) $property)) {
+                    $propertyOverrides[(string) $property] = $value;
+                }
+            }
+            $this->injectByProperties($beanName, $target, $info['metadata']['properties'], $propertyOverrides);
+            $this->injectBySetters($beanName, $bean, $target, $info['metadata']['setters'], $propertyOverrides);
             $this->setupInitMethod($beanName, $target);
 
             if (isset($this->config['initMethod']) && method_exists($target, $this->config['initMethod'])) {
@@ -642,6 +648,10 @@ class Ioc
             }
             if ($parameter->isDefaultValueAvailable()) {
                 $arguments[] = $parameter->getDefaultValue();
+                continue;
+            }
+            if (!($this->config['strict'] ?? false)) {
+                $arguments[] = null;
                 continue;
             }
 
