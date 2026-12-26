@@ -75,6 +75,30 @@ class One
         $path = $path !== '' ? $path : $this->getBaseURL();
         $query = $this->normalizeQueryString($queryString);
 
+        if ($this->framework['generateSES']) {
+            $base = rtrim($path, '/');
+            if ($this->framework['SESOmitIndex']) {
+                $base = preg_replace('#/(?:index\.php|index\.cfm|index\.cfc)$#i', '', $base) ?? $base;
+            }
+
+            $url = $base . '/' . str_replace('.', '/', $action);
+            if ($query !== '') {
+                $queryParts = [];
+                parse_str(ltrim($query, '?&'), $queryParts);
+                foreach ($queryParts as $key => $value) {
+                    if (is_array($value)) {
+                        foreach ($value as $item) {
+                            $queryPartsForArray = rawurlencode((string) $key) . '/' . rawurlencode((string) $item);
+                            $url .= '/' . $queryPartsForArray;
+                        }
+                        continue;
+                    }
+                    $url .= '/' . rawurlencode((string) $key) . '/' . rawurlencode((string) $value);
+                }
+            }
+            return rtrim($url, '/');
+        }
+
         $isHomeAction = $action === $this->getFullyQualifiedAction($this->framework['home']);
         $url = $path;
         if (!$isHomeAction) {
@@ -230,9 +254,14 @@ class One
         $this->setupApplicationWrapper();
     }
 
-    public function onMissingView(array $rc, array $prc): string
+    public function onMissingView(array $rc, array $prc): mixed
     {
         throw new RuntimeException('FW1.viewNotFound');
+    }
+
+    public function onSessionStart(): void
+    {
+        $this->setupSession();
     }
 
     public function onRequest(string $targetPath): void
@@ -277,6 +306,11 @@ class One
 
         if ($viewPath === null) {
             $body = $this->onMissingView($this->requestContext, $this->privateContext);
+            if (is_array($body)) {
+                $this->disableLayout();
+                $this->response->setContentType($body['contentType'] ?? 'text/html; charset=utf-8');
+                $body = (string) ($body['output'] ?? '');
+            }
         } else {
             $body = $this->internalRender($viewPath);
         }
@@ -433,7 +467,7 @@ class One
         return $this->framework['usingSubsystems'];
     }
 
-    public function view(string $path, array $args = [], mixed $missingView = ''): string
+    public function view(string $path, array $args = [], mixed $missingView = ''): mixed
     {
         $viewPath = $this->parseViewOrLayoutPath($path, 'view');
         if (is_file($viewPath)) {
@@ -500,9 +534,11 @@ class One
 
     protected function getBaseURL(): string
     {
-        return $this->framework['baseURL'] === 'useCgiScriptName'
-            ? ($_SERVER['SCRIPT_NAME'] ?? '/index.php')
-            : $this->framework['baseURL'];
+        if ($this->framework['baseURL'] === 'useCgiScriptName') {
+            return rtrim(dirname(str_replace('\\', '/', $_SERVER['SCRIPT_NAME'] ?? '/index.php')), '/') . '/';
+        }
+
+        return rtrim((string) $this->framework['baseURL'], '/');
     }
 
     protected function getController(string $section, string $subsystem = ''): object
